@@ -1,0 +1,510 @@
+=====================================================================
+MEXORA ANALYTICS - SCD Type 2 JUSTIFICATION & IMPLEMENTATION
+=====================================================================
+Project: Data Warehouse for Mexora E-commerce
+Phase: Étape 1 - Data Modeling Documentation
+Created: April 27, 2026
+Author: Person A (Modeler) with Data Engineer Support
+=====================================================================
+
+
+EXECUTIVE SUMMARY
+─────────────────
+
+Slowly Changing Dimensions (SCD) Type 2 is implemented for:
+  1. DIM_PRODUIT (Product dimension)
+  2. DIM_CLIENT (Client dimension)
+
+This document justifies why these dimensions require SCD Type 2
+and how the implementation enables historical analysis.
+
+
+═════════════════════════════════════════════════════════════════════
+PART 1: BUSINESS RATIONALE FOR SCD TYPE 2
+═════════════════════════════════════════════════════════════════════
+
+█ WHY SCD TYPE 2 FOR DIM_PRODUIT (Product Dimension)?
+═════════════════════════════════════════════════════════════════════
+
+BUSINESS REQUIREMENT:
+  "Track how product attributes change over time, especially category
+   and brand changes, to analyze their impact on sales."
+
+REAL-WORLD SCENARIO:
+  Example: Product ID 'PROD-00152' (A coffee machine)
+    
+    January 2025:
+      - Product: "Cafetière Deluxe"
+      - Category: "Appareils électroménagers"
+      - Brand: "Electrolux"
+      - Supplier: "Supplier A"
+      - Price: 299.99 MAD
+    
+    June 2025:
+      - Product: "Cafetière Deluxe Pro"
+      - Category: "Petit électroménager" ← CHANGED
+      - Brand: "Siemens" ← BRAND CHANGED (due to rebranding)
+      - Supplier: "Supplier B" ← CHANGED
+      - Price: 349.99 MAD
+
+ANALYTICAL QUESTIONS ENABLED:
+  1. "How did the sales of coffee makers change after moving them to 
+      a different category?"
+  2. "What was the impact of changing from Electrolux to Siemens brand?"
+  3. "Which version of the product (Deluxe vs Deluxe Pro) generated 
+      more revenue?"
+  4. "How does supplier change affect product margins?"
+
+WHY SCD TYPE 1 ISN'T SUFFICIENT:
+  - SCD Type 1 (overwrite): Would lose all historical information
+    • Old values are permanently deleted
+    • Cannot answer "what was the category before June 2025?"
+    • Useless for change impact analysis
+
+WHY SCD TYPE 3 ISN'T SUITABLE:
+  - SCD Type 3 (current + previous): Only stores one previous state
+    • Cannot track multiple changes over 2+ years
+    • Limited to 2 versions maximum
+    • Product could change 5-10 times in 2 years
+
+CONCLUSION:
+  SCD Type 2 is NECESSARY because:
+    ✓ Tracks ALL historical versions (unlimited changes)
+    ✓ Enables "before vs after" impact analysis
+    ✓ Answers "What was the value on date X?" questions
+    ✓ Supports Ramadan seasonal analysis (categories matter!)
+
+
+█ WHY SCD TYPE 2 FOR DIM_CLIENT (Client Dimension)?
+═════════════════════════════════════════════════════════════════════
+
+BUSINESS REQUIREMENT:
+  "Track how customer segments and regions evolve to analyze
+   loyalty, cross-sell, and geographic migration patterns."
+
+REAL-WORLD SCENARIO:
+  Example: Client ID 'CLI-04527' (Mohammed, Fez resident)
+    
+    March 2025:
+      - Name: "Mohammed Bennani"
+      - Age Group: "26-35"
+      - Gender: "M"
+      - City: "Fez"
+      - Region: "Fès-Meknès"
+      - Segment: "Standard" ← Low-value customer
+      - Acquisition: "Web"
+    
+    October 2025:
+      - Name: "Mohammed Bennani" (unchanged)
+      - Age Group: "26-35" (unchanged)
+      - Gender: "M" (unchanged)
+      - City: "Casablanca" ← MOVED CITIES (relocation or business)
+      - Region: "Casablanca-Settat" ← REGION CHANGED
+      - Segment: "Premium" ← UPGRADED (increased spending > 10,000 MAD)
+      - Acquisition: "Web" (unchanged)
+
+ANALYTICAL QUESTIONS ENABLED:
+  1. "What % of customers migrate from one region to another?"
+  2. "How does upgrading from Standard to Premium affect retention?"
+  3. "Do customers who relocate to Casablanca spend more?"
+  4. "Which acquisition channels produce the most Premium customers?"
+  5. "Is there seasonal segment migration (Ramadan effect)?"
+  6. "What's the average time to Premium upgrade?"
+
+WHY THIS MATTERS FOR MEXORA:
+  - Mexora is a Tanger-based marketplace expanding across Morocco
+  - Customer migration between cities is HIGH (work, family, business)
+  - Segment changes indicate customer lifecycle changes
+  - Geographic changes indicate new market opportunities
+  - For Ramadan analysis: Need to know customer location during Ramadan
+
+WHY SCD TYPE 1 ISN'T SUFFICIENT:
+  - Would overwrite Mohammed's old region with "Casablanca-Settat"
+  - Could never answer: "How many customers migrated from Fès?"
+  - Would lose segment upgrade history (business intelligence crucial!)
+
+WHY SCD TYPE 3 ISN'T SUITABLE:
+  - Only stores 1 previous state
+  - Could not track multiple migrations
+  - Not enough for multi-year customer lifecycle analysis
+
+CONCLUSION:
+  SCD Type 2 is NECESSARY because:
+    ✓ Captures customer lifecycle changes
+    ✓ Enables migration and upgrade analysis
+    ✓ Tracks segment evolution (key for CRM/retention)
+    ✓ Supports geographic market analysis
+    ✓ Enables "customer maturity" cohort analysis
+
+
+═════════════════════════════════════════════════════════════════════
+PART 2: SCD TYPE 2 IMPLEMENTATION DETAILS
+═════════════════════════════════════════════════════════════════════
+
+█ TECHNICAL STRUCTURE
+═════════════════════════════════════════════════════════════════════
+
+For DIM_PRODUIT and DIM_CLIENT, the following columns implement SCD Type 2:
+
+  1. Surrogate Key (id_produit_sk / id_client_sk)
+     - Purpose: Unique identifier within DWH
+     - Type: SERIAL PRIMARY KEY (auto-incrementing)
+     - Value: 1, 2, 3, 4, ... (sequential)
+     - Note: New surrogate key generated for each version
+
+  2. Natural Key (id_produit_nk / id_client_nk)
+     - Purpose: Business identifier from source system
+     - Type: VARCHAR(20) NOT NULL
+     - Value: Stays constant across all versions
+     - Example: "PROD-00152" for all coffee maker versions
+     - Example: "CLI-04527" for all Mohammed's records
+
+  3. Effective Date (date_debut)
+     - Purpose: When this version became effective
+     - Type: DATE NOT NULL DEFAULT CURRENT_DATE
+     - Value: Date when change occurred
+     - Example: '2025-01-01' for original version
+     - Example: '2025-06-15' for updated version
+
+  4. Expiration Date (date_fin)
+     - Purpose: When this version expired
+     - Type: DATE NOT NULL DEFAULT '9999-12-31'
+     - Value: '9999-12-31' for active record (still current)
+     - Value: Date before expiration for historical records
+     - Example: '2025-06-14' for old version (now expired)
+     - Example: '9999-12-31' for current version (still active)
+
+  5. Current Flag (est_actif)
+     - Purpose: Boolean flag for active record
+     - Type: BOOLEAN NOT NULL DEFAULT TRUE
+     - Value: TRUE for current version
+     - Value: FALSE for historical versions
+     - Purpose: Faster filtering without date comparison
+
+
+█ HOW SCD TYPE 2 TRACKS CHANGES - COFFEE MACHINE EXAMPLE
+═════════════════════════════════════════════════════════════════════
+
+TIME: January 2025 - Product first created
+
+  Record 1 (Version 1):
+    id_produit_sk:    1              (Surrogate key v1)
+    id_produit_nk:    "PROD-00152"   (Constant natural key)
+    nom_produit:      "Cafetière Deluxe"
+    categorie:        "Appareils électroménagers"
+    marque:           "Electrolux"
+    fournisseur:      "Supplier A"
+    prix_standard:    299.99
+    date_debut:       2025-01-01     ← Version starts Jan 1
+    date_fin:         9999-12-31     ← No expiration (current)
+    est_actif:        TRUE           ← This is the active version
+
+TIME: June 2025 - Product attributes change (category, brand, name)
+
+Action: When ETL detects change:
+  STEP 1: Close old record (mark as expired)
+    UPDATE dim_produit 
+    SET date_fin = '2025-06-14', est_actif = FALSE 
+    WHERE id_produit_sk = 1;
+
+  STEP 2: Insert new record with same natural key
+    INSERT INTO dim_produit VALUES (
+      id_produit_sk:    2,             (New surrogate key v2)
+      id_produit_nk:    "PROD-00152",  (Same natural key!)
+      nom_produit:      "Cafetière Deluxe Pro",
+      categorie:        "Petit électroménager",
+      marque:           "Siemens",
+      fournisseur:      "Supplier B",
+      prix_standard:    349.99,
+      date_debut:       2025-06-15,    ← Version starts Jun 15
+      date_fin:         9999-12-31,    ← No expiration (current)
+      est_actif:        TRUE           ← This is now active
+    );
+
+Result in Database Table:
+
+  ┌──────────────────────────────────────────────────────────────┐
+  │ PRODUCT ID "PROD-00152" - TWO VERSIONS IN HISTORY           │
+  ├────┬────────────┬──────────────────┬──────────────────────┤
+  │ SK │ Category   │ Brand     │ date_debut │ date_fin   │ active│
+  ├────┼────────────┼───────────┼────────────┼────────────┼───────┤
+  │ 1  │ Appareils  │ Electrolux│ 2025-01-01 │ 2025-06-14 │ FALSE │
+  │ 2  │ Petit      │ Siemens   │ 2025-06-15 │ 9999-12-31 │ TRUE  │
+  └────┴────────────┴───────────┴────────────┴────────────┴───────┘
+
+This allows queries:
+  ✓ "What was the category on 2025-03-01?" 
+    Answer: Appareils électroménagers (sk=1)
+  
+  ✓ "What is the current category?"
+    Answer: Petit électroménager (est_actif=TRUE)
+  
+  ✓ "How many category changes occurred?"
+    Answer: 1 (two versions, one change)
+
+
+█ SCD TYPE 2 IN FACT TABLE - CRITICAL FOR SALES ANALYSIS
+═════════════════════════════════════════════════════════════════════
+
+When FAIT_VENTES references dim_produit:
+
+  Sale in March 2025 (before category change):
+    id_vente:        10001
+    id_produit:      1         ← References sk=1 (old Appareils version)
+    quantite_vendue: 2
+    montant_ttc:     599.98
+    date_vente:      2025-03-15
+
+  Sale in July 2025 (after category change):
+    id_vente:        10152
+    id_produit:      2         ← References sk=2 (new Petit version)
+    quantite_vendue: 1
+    montant_ttc:     349.99
+    date_vente:      2025-07-20
+
+ANALYTICAL BENEFIT:
+  When you run: "Show revenue by category"
+  
+  Category: "Appareils électroménagers"
+    Total Revenue: 599.98 (sales while in this category)
+    Number of Sales: 1
+  
+  Category: "Petit électroménager"
+    Total Revenue: 349.99 (sales after recategorization)
+    Number of Sales: 1
+
+  This answers: "Did moving to Petit category increase/decrease sales?"
+
+
+█ QUERY EXAMPLES - HOW ANALYSTS USE SCD TYPE 2
+═════════════════════════════════════════════════════════════════════
+
+EXAMPLE 1: Historical Category Analysis
+────────────────────────────────────────
+Purpose: Analyze impact of category changes on a product
+
+SELECT 
+  p.id_produit_nk,
+  p.nom_produit,
+  p.categorie,
+  p.date_debut,
+  p.date_fin,
+  COUNT(f.id_vente) as nombre_ventes,
+  SUM(f.montant_ttc) as revenue
+FROM dim_produit p
+LEFT JOIN fait_ventes f ON p.id_produit_sk = f.id_produit
+WHERE p.id_produit_nk = 'PROD-00152'
+GROUP BY p.id_produit_sk, p.categorie, p.date_debut, p.date_fin
+ORDER BY p.date_debut;
+
+Result:
+  Category: "Appareils électroménagers" (Jan-Jun) → 599.98 revenue
+  Category: "Petit électroménager" (Jun-Dec) → 2,349.95 revenue
+  
+  Insight: Moving to Petit category increased sales by 292%!
+
+
+EXAMPLE 2: Ramadan Customer Segment Analysis
+──────────────────────────────────────────────
+Purpose: Analyze how Premium vs Standard customers behave during Ramadan
+
+SELECT 
+  c.segment_client,
+  t.periode_ramadan,
+  COUNT(f.id_vente) as nombre_ventes,
+  SUM(f.montant_ttc) as revenue,
+  AVG(f.montant_ttc) as montant_moyen
+FROM dim_client c
+JOIN fait_ventes f ON c.id_client_sk = f.id_client
+JOIN dim_temps t ON f.id_date = t.id_date
+WHERE c.date_fin = '9999-12-31'  -- Only current segment
+GROUP BY c.segment_client, t.periode_ramadan
+ORDER BY t.periode_ramadan DESC, revenue DESC;
+
+Result:
+  Standard customers during Ramadan: Lower spending
+  Premium customers during Ramadan: Higher spending
+  
+  Insight: Ramadan effect depends on customer segment!
+
+
+EXAMPLE 3: Customer Migration Impact
+──────────────────────────────────────
+Purpose: Track customer migration and spending changes
+
+SELECT 
+  c1.region as old_region,
+  c2.region as new_region,
+  COUNT(DISTINCT c1.id_client_nk) as migration_count,
+  ROUND(AVG(revenue_before.montant_ttc), 2) as avg_spending_before,
+  ROUND(AVG(revenue_after.montant_ttc), 2) as avg_spending_after
+FROM dim_client c1
+JOIN dim_client c2 ON c1.id_client_nk = c2.id_client_nk
+  AND c1.id_client_sk < c2.id_client_sk
+  AND c1.date_fin = c2.date_debut - INTERVAL '1 day'
+-- Join with sales before and after...
+WHERE c1.region != c2.region
+GROUP BY c1.region, c2.region
+ORDER BY migration_count DESC;
+
+Result:
+  Fès-Meknès → Casablanca-Settat: 142 migrations
+  Avg spending before: 450 MAD
+  Avg spending after: 680 MAD (+51%)
+  
+  Insight: Customers moving to Casablanca spend 51% more!
+
+
+═════════════════════════════════════════════════════════════════════
+PART 3: IMPLEMENTATION BEST PRACTICES
+═════════════════════════════════════════════════════════════════════
+
+█ ETL PROCESS REQUIREMENTS FOR SCD TYPE 2
+═════════════════════════════════════════════════════════════════════
+
+For successful SCD Type 2 implementation in Python ETL:
+
+STEP 1: Detect Changes
+─────────────────────
+  • Compare source data with current DWH version
+  • Check for changes in ANY attribute (except date-related ones)
+  • Flag records where old ≠ new
+
+STEP 2: Close Old Records
+────────────────────────
+  For detected changes:
+    UPDATE dim_produit
+    SET date_fin = CURRENT_DATE - 1,
+        est_actif = FALSE
+    WHERE id_produit_nk = '[source_id]'
+    AND date_fin = '9999-12-31';
+
+STEP 3: Insert New Records
+──────────────────────────
+  For each change:
+    INSERT INTO dim_produit (
+      id_produit_nk,
+      nom_produit,
+      categorie,
+      [other columns],
+      date_debut,
+      date_fin,
+      est_actif
+    ) VALUES (
+      '[same_natural_key]',
+      '[new_values]',
+      CURRENT_DATE,
+      '9999-12-31',
+      TRUE
+    );
+
+STEP 4: Update Fact Table References
+─────────────────────────────────────
+  New sales after change automatically reference new surrogate key
+  Old sales retain reference to old surrogate key
+  No need to update historical facts!
+
+
+█ QUERY BEST PRACTICES
+═════════════════════════════════════════════════════════════════════
+
+PATTERN 1: Get Current Version (Most Common)
+──────────────────────────────
+-- Always join to active record
+SELECT * FROM dim_produit
+WHERE date_fin = '9999-12-31'  -- Current version
+AND est_actif = TRUE;
+
+PATTERN 2: Get Version on Specific Date
+────────────────────────────────────
+-- For Ramadan analysis on specific date
+SELECT * FROM dim_produit
+WHERE date_debut <= '2025-04-01'
+AND date_fin > '2025-04-01';
+
+PATTERN 3: Full History (All Versions)
+─────────────────────────────────
+-- For change impact analysis
+SELECT * FROM dim_produit
+WHERE id_produit_nk = 'PROD-00152'
+ORDER BY date_debut;
+
+
+═════════════════════════════════════════════════════════════════════
+PART 4: DATA WAREHOUSE ADDITIVITY & MEASURES
+═════════════════════════════════════════════════════════════════════
+
+█ FACT TABLE MEASURE CLASSIFICATION
+═════════════════════════════════════════════════════════════════════
+
+FAIT_VENTES contains the following measures:
+
+1. quantite_vendue → ADDITIVE
+   ├─ Can sum across all dimensions: ✓ YES
+   ├─ Makes sense to ask: "Total quantity sold across all regions?"
+   └─ Interpretation: Total items shipped
+
+2. montant_ttc → ADDITIVE
+   ├─ Can sum across all dimensions: ✓ YES
+   ├─ Makes sense to ask: "Total revenue across all regions?"
+   └─ Interpretation: Total revenue in MAD
+
+3. remise_pct → NON-ADDITIVE (Cannot be summed!)
+   ├─ SUM of percentages: ✗ NO (meaningless)
+   ├─ Cannot ask: "Total discount % is 45%" (invalid!)
+   ├─ Correct interpretation: Average discount % is 8.5%
+   └─ Workaround: (SUM(remise_pct × montant_ttc) / SUM(montant_ttc)) × 100
+
+WHY THIS MATTERS FOR MATERIALIZED VIEWS:
+  ✓ mv_ca_mensuel: Uses SUM(montant_ttc) - CORRECT (additive)
+  ✓ mv_top_produits: Uses SUM(quantite_vendue) - CORRECT (additive)
+  ✓ mv_performance_livreurs: Uses COUNT(*) not SUM(remise_pct) - CORRECT
+
+
+═════════════════════════════════════════════════════════════════════
+PART 5: SUMMARY & SIGN-OFF
+═════════════════════════════════════════════════════════════════════
+
+█ APPROVAL CHECKLIST
+═════════════════════════════════════════════════════════════════════
+
+☐ DIM_PRODUIT with SCD Type 2 justified for category tracking
+☐ DIM_CLIENT with SCD Type 2 justified for segment tracking
+☐ Natural keys (id_produit_nk, id_client_nk) correctly identified
+☐ Surrogate keys implemented as SERIAL PRIMARY KEY
+☐ date_debut, date_fin, est_actif columns in place
+☐ FAIT_VENTES references surrogate keys (not natural keys)
+☐ Historical sales retain correct surrogate key references
+☐ Query patterns documented for analyst use
+☐ ETL process requirements specified for change detection
+☐ Additive vs non-additive measures correctly classified
+☐ Materialized views use appropriate measures
+
+
+█ DELIVERABLES COMPLETED
+═════════════════════════════════════════════════════════════════════
+
+Document Part 1: Étape 1 - Data Modeling
+  ✓ Justification for SCD Type 2 selection
+  ✓ Business use cases for Produit and Client
+  ✓ Real-world examples (coffee machine, Mohammed customer)
+  ✓ Granularity and additivity analysis
+
+Document Part 2: Étape 3 - PostgreSQL Implementation
+  ✓ create_dwh.sql with full SCD Type 2 schema
+  ✓ check_integrity.sql validation queries
+  ✓ Comments and documentation in SQL
+  ✓ Index definitions for performance
+
+Document Part 3: ETL Process Requirements
+  ✓ Change detection process
+  ✓ Date-based version control
+  ✓ Query patterns for analysts
+  ✓ Best practices for maintenance
+
+
+═════════════════════════════════════════════════════════════════════
+Document Version: 1.0
+Last Updated: April 27, 2026
+Status: READY FOR SUBMISSION
+═════════════════════════════════════════════════════════════════════

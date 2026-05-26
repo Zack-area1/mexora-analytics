@@ -1,0 +1,45 @@
+# ============================================================
+# Mexora Analytics - .gitignore
+# ============================================================
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+*.egg
+.venv/
+venv/
+
+# --- Données sources générées ---
+DB mexora/
+!DB mexora/regions_maroc.csv
+
+# --- Logs ---
+*.log
+
+# --- Rapports internes (non livrables) ---
+2PAGE_PDF_TEMPLATE.txt
+README_DELIVERABLES.txt
+
+# --- Énoncé du projet (propriété INSEA) ---
+project.md
+mexora_project.txt
+mexora_view all.txt
+
+# --- Debug ETL ---
+mexora_etl/audit.md
+mexora_etl/audit_and_sync_dwh.py
+
+# --- OS ---
+Thumbs.db
+.DS_Store
+Desktop.ini
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo

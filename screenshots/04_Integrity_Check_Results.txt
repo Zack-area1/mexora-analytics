@@ -1,0 +1,29 @@
+check_type    |orphaned_count|
+--------------+--------------+
+Time Dimension|             0|
+check_type       |orphaned_count|
+-----------------+--------------+
+Product Dimension|             0|
+check_type      |orphaned_count|
+----------------+--------------+
+Client Dimension|             0|
+check_type      |orphaned_count|
+----------------+--------------+
+Region Dimension|             0|
+check_type        |orphaned_count|
+------------------+--------------+
+Delivery Dimension|             0|
+null_qty|null_amount|
+--------+-----------+
+       0|          0|
+invalid_records|
+---------------+
+              0|
+table_name |row_count|
+-----------+---------+
+fait_ventes|    48028|
+dim_client |     6838|
+dim_produit|     4000|
+dim_temps  |     2557|
+dim_livreur|      501|
+dim_region |       10|
